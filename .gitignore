@@ -1,0 +1,31 @@
+# Datasets downloaded by the notebooks
+data/
+DryBeanDataset/
+DryBeanDataset.zip
+Archive.zip
+*.mid
+*.zip
+*.xlsx
+*.arff
+
+# Generated artefacts
+generated_cello_suite.mid
+*.wav
+*.pt
+*.pth
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+*.nbconvert.ipynb
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

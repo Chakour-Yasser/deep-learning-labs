@@ -1,0 +1,89 @@
+# Lab 04 — A Language Model that Composes: LSTM on Bach's Cello Suites
+
+Notebook: [`rnn_bach_generation.ipynb`](rnn_bach_generation.ipynb)
+Statement by Geoffroy Peeters
+
+One-to-many generation. Instead of training a language model on text, we train it on the *language
+of music*: the 36 MIDI files of J. S. Bach's cello suites. Then we sample it to compose a new one.
+
+## The pipeline
+
+1. **MIDI → one-hot.** Each file is read with `pretty_midi`, only the **pitch** of each note is
+   kept (durations, velocity and rests are discarded), and the sequence is one-hot encoded over
+   `n_x = 80` possible pitches, truncated to 1 000 notes. Result: 36 matrices of shape
+   `(midi_T_x, 80)`.
+2. **Sliding windows.** For every starting position `t`, the input is notes `t … t+99` and the
+   target is the same window shifted by one, `t+1 … t+100`. This turns 36 pieces into **20 901
+   training sequences** of shape `(100, 80)` — the model is trained on the single task of
+   predicting the next note.
+3. **The network**: three stacked `LSTM(32)` layers with dropout 0.3 between them, then
+   `Linear(32,32)` + tanh + dropout, then `Linear(32, 80)`. The softmax is **not** in the model: it
+   lives inside `CrossEntropyLoss`, which expects raw logits.
+4. **Autoregressive sampling.** Draw the first note from a prior, feed it in, sample the next note
+   from the predicted distribution, feed *that* back in, and repeat 100 times — carrying the LSTM
+   state `(h, c)` of all three layers from step to step.
+5. **MIDI export** of the generated sequence, and a cheap audio rendering.
+
+## Bugs found in the provided code
+
+| # | Bug | Consequence |
+|---|---|---|
+| 1 | `get_softmax_temperature` had a literal `...` as its body | Any call raised `NameError` on the undefined `proba_np_v` — the function was simply not written |
+| 2 | **The training diverged.** With the hard-coded `lr = 0.01`, the loss fell to 1.60 around epoch 600 then climbed back to **2.45** by epoch 900 — and the notebook kept that final model | The saved model was much worse than the one 300 epochs earlier |
+| 3 | The sampling function ignored every helper the lab provides | It hard-coded a seed note (pitch 60), always used a plain softmax and `np.random.choice`; the prior, temperature and argmax/multinomial options were unreachable |
+| 4 | `F.softmax` called without `dim` (two places) | Deprecated, and ambiguous on a 2-D tensor |
+| 5 | `plot_test` read the global `model`, without `eval()` or `no_grad()` | Dropout was active while displaying the predicted distribution |
+
+Fixes for 2: a smaller learning rate (`3e-3`), **gradient-norm clipping** at 1.0 — the standard
+remedy for exploding RNN gradients — and keeping the parameters of the best epoch instead of the
+last. Fix for 1: divide the **logits** by the temperature, which is algebraically equivalent to the
+formula in the statement, $p'_c \propto e^{\log(p_c)/T}$, and avoids taking the log of a probability
+that may have underflowed to zero.
+
+## Temperature and sampling strategy
+
+The same trained model produces very different music depending on how it is sampled:
+
+| Strategy | Result |
+|---|---|
+| `argmax` | **Degenerate.** Deterministic given the state, so the generation collapses into a short cycle of two or three pitches. The *most likely* continuation is not a *typical* one |
+| Multinomial, `T = 0.5` | Sharpened towards the mode: stays in key, correct intervals, but repetitive |
+| Multinomial, `T = 1.0` | The distribution the model actually learned — the best trade-off |
+| Multinomial, `T = 2.0` | Flattened towards uniform: rare and out-of-key pitches, wide jumps, the melodic line loses its shape |
+
+Temperature is the knob between *reproducing* the training data and *exploring* — the same
+parameter used when sampling any language model.
+
+## What the model can and cannot learn
+
+It is never told what a key, a scale or a bar is, yet the sampled sequences stay in a plausible
+pitch range and reproduce the stepwise motion typical of the suites, because those are the
+statistics that minimise the cross-entropy.
+
+What is out of reach **by construction**:
+
+- **Rhythm.** Only pitch is kept, so the output is a flat sequence of equal-length notes (the
+  export fixes every note to 0.3 s). A large part of what makes Bach sound like Bach is discarded
+  before training starts.
+- **Long-range structure.** The training window is 100 notes, so nothing enforces a theme, a
+  repeat, or a cadence back to the tonic.
+- **Capacity.** 32 hidden units across three layers is deliberately small — the lab is about the
+  mechanism, not the musical result.
+
+## Note on the outputs
+
+The outputs of the **data exploration** cells (MIDI note listing, piano-roll images, tensor shapes)
+are the original ones and still valid. The outputs of the training, sampling and audio cells were
+cleared: their code changed, a run is ~1 000 epochs of a stacked LSTM on a GPU, and the embedded
+audio in the original notebook (3.7 MB of base64) had been generated by the **diverged** model, so
+it no longer corresponded to anything in the notebook.
+
+## Running it
+
+```bash
+pip install torch pretty_midi numpy matplotlib scipy
+```
+
+The first cells install `pretty_midi` and download the 36 MIDI files. A GPU is strongly recommended
+— the notebook selects `cuda` automatically when available. Lower `param.n_epoch` to get a feel for
+it on CPU: the loss is already informative after a few dozen epochs.
